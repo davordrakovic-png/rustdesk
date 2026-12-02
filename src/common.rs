@@ -2714,6 +2714,31 @@ pub fn get_builtin_option(key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Organisation defaults, applied at the start of every process (UI, service, server),
+/// so all of them agree on the same values.
+///
+/// * Preset permanent password: stored as `"00" + base64(sha256(password + salt))`,
+///   the same format hbbs uses for preset passwords. The plain text is not in the binary.
+///   A password set locally in Settings -> Security takes precedence over the preset one.
+/// * "Enable direct IP access" is switched on by default (it is a default, not an
+///   override, so it can still be changed in Settings -> Security).
+pub fn apply_org_defaults() {
+    const ORG_PASSWORD_STORAGE: &str = "00Uo6tJWYk/DENTLUHIQpyFy9alM8F2Pf/oYaK3MWOC9E=";
+    const ORG_PASSWORD_SALT: &str = "e8726f408c20e0f63b454e8237ba4ed6";
+    {
+        let mut hard = config::HARD_SETTINGS.write().unwrap();
+        hard.entry("password".to_owned())
+            .or_insert_with(|| ORG_PASSWORD_STORAGE.to_owned());
+        hard.entry("salt".to_owned())
+            .or_insert_with(|| ORG_PASSWORD_SALT.to_owned());
+    }
+    config::DEFAULT_SETTINGS
+        .write()
+        .unwrap()
+        .entry(keys::OPTION_DIRECT_SERVER.to_owned())
+        .or_insert_with(|| "Y".to_owned());
+}
+
 #[inline]
 pub fn is_custom_client() -> bool {
     get_app_name() != "RustDesk"

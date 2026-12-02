@@ -55,6 +55,48 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   final GlobalKey _childKey = GlobalKey();
 
+  // Local network info shown in the left pane: IPv4 address(es) and host name.
+  final RxList<String> _localIps = <String>[].obs;
+  final RxString _hostName = ''.obs;
+  Timer? _netInfoTimer;
+
+  // Virtual / non-LAN adapters that should not be shown as "the" local IP.
+  static final _virtualIfaceRe = RegExp(
+      r'vethernet|vmware|virtualbox|vbox|hyper-v|wsl|docker|loopback|bluetooth|'
+      r'tap-|npcap|teredo|isatap|pseudo',
+      caseSensitive: false);
+
+  Future<void> _refreshNetInfo() async {
+    try {
+      final ifaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+          includeLinkLocal: false);
+      final physical = <String>[];
+      final virtual = <String>[];
+      for (final iface in ifaces) {
+        final isVirtual = _virtualIfaceRe.hasMatch(iface.name);
+        for (final addr in iface.addresses) {
+          if (addr.isLoopback || addr.isLinkLocal) continue;
+          (isVirtual ? virtual : physical).add(addr.address);
+        }
+      }
+      final ips = physical.isNotEmpty ? physical : virtual;
+      if (_localIps.join(',') != ips.join(',')) {
+        _localIps.assignAll(ips);
+      }
+    } catch (e) {
+      debugPrint('refresh local ip failed: $e');
+    }
+    if (_hostName.value.isEmpty) {
+      try {
+        _hostName.value = Platform.localHostname;
+      } catch (e) {
+        debugPrint('read host name failed: $e');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -90,8 +132,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: loadLogo(),
       ),
       buildTip(context),
+      if (!isOutgoingOnly)
+        buildInfoBoard(context, translate("Local IP"),
+            () => _localIps.isEmpty ? ['-'] : _localIps.toList()),
+      if (!isOutgoingOnly)
+        buildInfoBoard(context, translate("Host name"),
+            () => [_hostName.value.isEmpty ? '-' : _hostName.value]),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (!isOutgoingOnly) buildDeskTipText(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -182,6 +231,51 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return Container(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: ConnectionPage(),
+    );
+  }
+
+  /// Read-only label/value block in the same style as the ID board.
+  /// Double tap copies the value. [values] is evaluated inside an Obx, so it
+  /// may read Rx variables and the block rebuilds when they change.
+  Widget buildInfoBoard(
+      BuildContext context, String label, List<String> Function() values) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    // The accent bar is the left border of the container, so its height always
+    // follows the content (no IntrinsicHeight: AutoSizeText uses LayoutBuilder,
+    // which does not support intrinsic dimensions).
+    return Container(
+      margin: const EdgeInsets.only(left: 20, right: 11, top: 6, bottom: 6),
+      padding: const EdgeInsets.only(left: 7),
+      decoration: const BoxDecoration(
+        border: Border(left: BorderSide(color: MyTheme.accent, width: 2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style:
+                TextStyle(fontSize: 14, color: textColor?.withOpacity(0.5)),
+          ),
+          Obx(() => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: values()
+                    .map((v) => GestureDetector(
+                          onDoubleTap: () {
+                            Clipboard.setData(ClipboardData(text: v));
+                            showToast(translate("Copied"));
+                          },
+                          child: AutoSizeText(
+                            v,
+                            maxLines: 1,
+                            minFontSize: 10,
+                            style: const TextStyle(fontSize: 18),
+                          ),
+                        ))
+                    .toList(),
+              )),
+        ],
+      ),
     );
   }
 
@@ -407,14 +501,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 ),
             ],
           ),
-          SizedBox(
-            height: 10.0,
-          ),
-          if (!isOutgoingOnly)
-            Text(
-              translate("desk_tip"),
-              overflow: TextOverflow.clip,
-              style: Theme.of(context).textTheme.bodySmall,
+          if (isOutgoingOnly)
+            SizedBox(
+              height: 10.0,
             ),
           if (isOutgoingOnly)
             Text(
@@ -423,6 +512,19 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               style: Theme.of(context).textTheme.bodySmall,
             ),
         ],
+      ),
+    );
+  }
+
+  /// The "desk_tip" text, moved below the ID / password blocks so that the
+  /// local IP and host name come directly under the "Your Desktop" heading.
+  Widget buildDeskTipText(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 20.0, right: 16, bottom: 5),
+      child: Text(
+        translate("desk_tip"),
+        overflow: TextOverflow.clip,
+        style: Theme.of(context).textTheme.bodySmall,
       ),
     );
   }
@@ -716,6 +818,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
+    _refreshNetInfo();
+    _netInfoTimer = Timer.periodic(
+        const Duration(seconds: 10), (_) => _refreshNetInfo());
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();
@@ -892,6 +997,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     _uniLinksSubscription?.cancel();
     Get.delete<RxBool>(tag: 'stop-service');
     _updateTimer?.cancel();
+    _netInfoTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
