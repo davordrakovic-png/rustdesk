@@ -3111,7 +3111,30 @@ pub fn get_control_permission(
 }
 
 pub fn is_direct_ip_access(peer: &str) -> bool {
-    hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer)
+    hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer) || is_hostname_str(peer)
+}
+
+/// Short host name such as `PU-DDRAKOVIC`, optionally followed by `:port`.
+///
+/// Used for direct connections by computer name. The name must contain at least
+/// one letter, so a numeric RustDesk ID can never be taken for a host name.
+/// IPs and `domain.tld:port` are handled by the hbb_common checks.
+pub fn is_hostname_str(peer: &str) -> bool {
+    let (host, port) = match peer.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (peer, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    !host.is_empty()
+        && host.len() <= 63
+        && !host.starts_with('-')
+        && !host.ends_with('-')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && host.chars().any(|c| c.is_ascii_alphabetic())
 }
 
 // Align the maximum length of the peer id to the maximum length of the peer id in the server.
